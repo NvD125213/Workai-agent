@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"notification-job-mb/internal/adapter/job-sources/location"
 	"notification-job-mb/internal/services"
 )
 
@@ -20,7 +21,7 @@ func fakeSite(pages [][]string, totalPages int) (*site[string, string], *[]int, 
 	var detailed []string
 	s := &site[string, string]{
 		name: "fake",
-		search: func(_ context.Context, _ string, page int) ([]string, int, error) {
+		search: func(_ context.Context, _ string, _ location.City, page int) ([]string, int, error) {
 			searched = append(searched, page)
 			if page > len(pages) {
 				return pages[len(pages)-1], totalPages, nil // sites repeat the last page
@@ -101,7 +102,7 @@ func TestSiteCrawl(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s, searched, detailed := fakeSite(tt.pages, tt.totalPages)
-			out, err := s.crawl(context.Background(), "go", 5, map[string]struct{}{}, knownSet(tt.known...))
+			out, err := s.crawl(context.Background(), "go", "", 5, map[string]struct{}{}, knownSet(tt.known...))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -123,10 +124,10 @@ func TestSiteCrawl(t *testing.T) {
 func TestSiteCrawlSharesSeenAcrossKeywords(t *testing.T) {
 	s, searched, detailed := fakeSite([][]string{{"1"}, {"2"}}, 2)
 	seen := map[string]struct{}{}
-	if _, err := s.crawl(context.Background(), "go", 5, seen, knownSet()); err != nil {
+	if _, err := s.crawl(context.Background(), "go", "", 5, seen, knownSet()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.crawl(context.Background(), "golang", 5, seen, knownSet()); err != nil {
+	if _, err := s.crawl(context.Background(), "golang", "", 5, seen, knownSet()); err != nil {
 		t.Fatal(err)
 	}
 	if len(*detailed) != 2 {
@@ -140,13 +141,13 @@ func TestSiteCrawlSharesSeenAcrossKeywords(t *testing.T) {
 func TestSiteCrawlBlockedSkipsDetails(t *testing.T) {
 	s, _, detailed := fakeSite([][]string{{"1"}}, 3)
 	search := s.search
-	s.search = func(ctx context.Context, kw string, page int) ([]string, int, error) {
+	s.search = func(ctx context.Context, kw string, city location.City, page int) ([]string, int, error) {
 		if page == 2 {
 			return nil, 0, errFakeBlocked
 		}
-		return search(ctx, kw, page)
+		return search(ctx, kw, city, page)
 	}
-	_, err := s.crawl(context.Background(), "go", 5, map[string]struct{}{}, knownSet())
+	_, err := s.crawl(context.Background(), "go", "", 5, map[string]struct{}{}, knownSet())
 	if !s.isBlocked(err) {
 		t.Fatalf("err = %v, want blocked", err)
 	}

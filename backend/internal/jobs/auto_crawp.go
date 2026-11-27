@@ -20,6 +20,7 @@ import (
 	"notification-job-mb/internal/adapter/job-sources/joboko"
 	"notification-job-mb/internal/adapter/job-sources/jobsgo"
 	"notification-job-mb/internal/adapter/job-sources/linkedin"
+	"notification-job-mb/internal/adapter/job-sources/location"
 	"notification-job-mb/internal/adapter/job-sources/topcv"
 	"notification-job-mb/internal/adapter/job-sources/vieclam24h"
 	"notification-job-mb/internal/adapter/job-sources/vietnamworks"
@@ -45,6 +46,8 @@ type AutoCrawlConfig struct {
 	Every      time.Duration
 	MaxPages   int  // search pages per keyword and source
 	RunOnStart bool // also run once right after start
+	// City limits the searches to one city; empty = each adapter's default (Ha Noi).
+	City location.City
 }
 
 func (c *AutoCrawlConfig) applyDefaults() {
@@ -174,7 +177,7 @@ func (a *AutoCrawl) crawlSite(ctx context.Context, site crawler, known knownFunc
 	seen := make(map[string]struct{}) // IDs met in this run, across keywords
 	var out []services.AnalyzedJob
 	for _, kw := range a.cfg.Keywords {
-		jobs, err := site.crawl(ctx, kw, a.cfg.MaxPages, seen, known)
+		jobs, err := site.crawl(ctx, kw, a.cfg.City, a.cfg.MaxPages, seen, known)
 		out = append(out, jobs...)
 		if err != nil {
 			log.Printf("auto crawl: %s %q: %v", name, kw, err)
@@ -230,7 +233,7 @@ type knownFunc func(ctx context.Context, uniqueIDs []string) (map[string]struct{
 
 type crawler interface {
 	sourceName() string
-	crawl(ctx context.Context, keyword string, maxPages int, seen map[string]struct{}, known knownFunc) ([]services.AnalyzedJob, error)
+	crawl(ctx context.Context, keyword string, city location.City, maxPages int, seen map[string]struct{}, known knownFunc) ([]services.AnalyzedJob, error)
 	isBlocked(err error) bool
 }
 
@@ -238,7 +241,7 @@ type crawler interface {
 // detail type.
 type site[J, D any] struct {
 	name    string
-	search  func(ctx context.Context, keyword string, page int) (jobs []J, totalPages int, err error)
+	search  func(ctx context.Context, keyword string, city location.City, page int) (jobs []J, totalPages int, err error)
 	jobID   func(J) string
 	details func(ctx context.Context, jobs []J) ([]D, error)
 	convert func(D) services.AnalyzedJob
@@ -251,14 +254,15 @@ func (s *site[J, D]) sourceName() string { return s.name }
 
 func (s *site[J, D]) isBlocked(err error) bool { return errors.Is(err, s.blocked) }
 
-// crawl walks up to maxPages search pages for keyword, keeps the jobs that are
-// neither in seen nor known, then fetches their details.
+// crawl walks up to maxPages search pages for keyword in city ("" = the
+// adapter's default, Ha Noi), keeps the jobs that are neither in seen nor
+// known, then fetches their details.
 //
 // Paging stops at an empty page, at the last page the site reports, or at a
 // page whose jobs were all seen already (sites repeat the last page for
 // out-of-range numbers). A page whose jobs are all known is skipped but does
 // not stop paging, since results are not always sorted by date.
-func (s *site[J, D]) crawl(ctx context.Context, keyword string, maxPages int, seen map[string]struct{}, known knownFunc) ([]services.AnalyzedJob, error) {
+func (s *site[J, D]) crawl(ctx context.Context, keyword string, city location.City, maxPages int, seen map[string]struct{}, known knownFunc) ([]services.AnalyzedJob, error) {
 	var (
 		todo      []J
 		searchErr error
@@ -266,7 +270,7 @@ func (s *site[J, D]) crawl(ctx context.Context, keyword string, maxPages int, se
 		paged     = make(map[string]struct{}) // IDs on this keyword's pages
 	)
 	for page := 1; page <= maxPages; page++ {
-		jobs, totalPages, err := s.search(ctx, keyword, page)
+		jobs, totalPages, err := s.search(ctx, keyword, city, page)
 		if err != nil {
 			if page == 1 || s.endOfResults == nil || !s.endOfResults(err) {
 				searchErr = fmt.Errorf("search page %d: %w", page, err)
@@ -316,7 +320,7 @@ func (s *site[J, D]) crawl(ctx context.Context, keyword string, maxPages int, se
 			break
 		}
 	}
-	log.Printf("auto crawl: %s %q: %d new, %d already saved", s.name, keyword, len(todo), skipped)
+	log.Printf("auto crawl: %s %q in %s: %d new, %d already saved", s.name, keyword, city.OrDefault(), len(todo), skipped)
 
 	if len(todo) == 0 || ctx.Err() != nil || s.isBlocked(searchErr) {
 		return nil, searchErr
@@ -418,8 +422,8 @@ func defaultSites() []crawler {
 	sites := []crawler{
 		&site[topcv.Job, topcv.JobDetail]{
 			name: topcv.Source,
-			search: func(ctx context.Context, kw string, page int) ([]topcv.Job, int, error) {
-				r, err := tc.FetchJobs(ctx, kw, page)
+			search: func(ctx context.Context, kw string, city location.City, page int) ([]topcv.Job, int, error) {
+				r, err := tc.FetchJobsIn(ctx, city, kw, page)
 				if err != nil {
 					return nil, 0, err
 				}
@@ -444,8 +448,8 @@ func defaultSites() []crawler {
 		},
 		&site[itviec.Job, itviec.JobDetail]{
 			name: itviec.Source,
-			search: func(ctx context.Context, kw string, page int) ([]itviec.Job, int, error) {
-				r, err := ic.FetchJobs(ctx, kw, page)
+			search: func(ctx context.Context, kw string, city location.City, page int) ([]itviec.Job, int, error) {
+				r, err := ic.FetchJobsIn(ctx, city, kw, page)
 				if err != nil {
 					return nil, 0, err
 				}
@@ -468,8 +472,8 @@ func defaultSites() []crawler {
 		},
 		&site[jobsgo.Job, jobsgo.JobDetail]{
 			name: jobsgo.Source,
-			search: func(ctx context.Context, kw string, page int) ([]jobsgo.Job, int, error) {
-				r, err := jc.FetchJobs(ctx, kw, page)
+			search: func(ctx context.Context, kw string, city location.City, page int) ([]jobsgo.Job, int, error) {
+				r, err := jc.FetchJobsIn(ctx, city, kw, page)
 				if err != nil {
 					return nil, 0, err
 				}
@@ -493,8 +497,8 @@ func defaultSites() []crawler {
 		},
 		&site[indeed.Job, indeed.JobDetail]{
 			name: indeed.Source,
-			search: func(ctx context.Context, kw string, page int) ([]indeed.Job, int, error) {
-				r, err := dc.FetchJobs(ctx, kw, page)
+			search: func(ctx context.Context, kw string, city location.City, page int) ([]indeed.Job, int, error) {
+				r, err := dc.FetchJobsIn(ctx, city, kw, page)
 				if err != nil {
 					return nil, 0, err
 				}
@@ -523,8 +527,8 @@ func defaultSites() []crawler {
 		},
 		&site[vietnamworks.Job, vietnamworks.JobDetail]{
 			name: vietnamworks.Source,
-			search: func(ctx context.Context, kw string, page int) ([]vietnamworks.Job, int, error) {
-				r, err := vc.FetchJobs(ctx, kw, page)
+			search: func(ctx context.Context, kw string, city location.City, page int) ([]vietnamworks.Job, int, error) {
+				r, err := vc.FetchJobsIn(ctx, city, kw, page)
 				if err != nil {
 					return nil, 0, err
 				}
@@ -548,8 +552,8 @@ func defaultSites() []crawler {
 		},
 		&site[careerviet.Job, careerviet.JobDetail]{
 			name: careerviet.Source,
-			search: func(ctx context.Context, kw string, page int) ([]careerviet.Job, int, error) {
-				r, err := clients.careerviet.FetchJobs(ctx, kw, page)
+			search: func(ctx context.Context, kw string, city location.City, page int) ([]careerviet.Job, int, error) {
+				r, err := clients.careerviet.FetchJobsIn(ctx, city, kw, page)
 				if err != nil {
 					return nil, 0, err
 				}
@@ -576,8 +580,8 @@ func defaultSites() []crawler {
 		},
 		&site[joboko.Job, joboko.JobDetail]{
 			name: joboko.Source,
-			search: func(ctx context.Context, kw string, page int) ([]joboko.Job, int, error) {
-				r, err := clients.joboko.FetchJobs(ctx, kw, page)
+			search: func(ctx context.Context, kw string, city location.City, page int) ([]joboko.Job, int, error) {
+				r, err := clients.joboko.FetchJobsIn(ctx, city, kw, page)
 				if err != nil {
 					return nil, 0, err
 				}
@@ -604,8 +608,8 @@ func defaultSites() []crawler {
 		// The search API returns each job complete, so there is no detail page to fetch.
 		&site[vieclam24h.Job, vieclam24h.Job]{
 			name: vieclam24h.Source,
-			search: func(ctx context.Context, kw string, page int) ([]vieclam24h.Job, int, error) {
-				r, err := clients.vieclam24h.FetchJobs(ctx, kw, page)
+			search: func(ctx context.Context, kw string, city location.City, page int) ([]vieclam24h.Job, int, error) {
+				r, err := clients.vieclam24h.FetchJobsIn(ctx, city, kw, page)
 				if err != nil {
 					return nil, 0, err
 				}
@@ -627,8 +631,8 @@ func defaultSites() []crawler {
 		},
 		&site[onetwothreejob.Job, onetwothreejob.JobDetail]{
 			name: onetwothreejob.Source,
-			search: func(ctx context.Context, kw string, page int) ([]onetwothreejob.Job, int, error) {
-				r, err := clients.job123.FetchJobs(ctx, kw, page)
+			search: func(ctx context.Context, kw string, city location.City, page int) ([]onetwothreejob.Job, int, error) {
+				r, err := clients.job123.FetchJobsIn(ctx, city, kw, page)
 				if err != nil {
 					return nil, 0, err
 				}
@@ -652,8 +656,8 @@ func defaultSites() []crawler {
 		},
 		&site[careerlink.Job, careerlink.JobDetail]{
 			name: careerlink.Source,
-			search: func(ctx context.Context, kw string, page int) ([]careerlink.Job, int, error) {
-				r, err := clients.careerlink.FetchJobs(ctx, kw, page)
+			search: func(ctx context.Context, kw string, city location.City, page int) ([]careerlink.Job, int, error) {
+				r, err := clients.careerlink.FetchJobsIn(ctx, city, kw, page)
 				if err != nil {
 					return nil, 0, err
 				}
@@ -679,8 +683,8 @@ func defaultSites() []crawler {
 	if lc := clients.linkedin; lc != nil {
 		sites = append(sites, &site[linkedin.Job, linkedin.JobDetail]{
 			name: linkedin.Source,
-			search: func(ctx context.Context, kw string, page int) ([]linkedin.Job, int, error) {
-				r, err := lc.FetchJobs(ctx, kw, page)
+			search: func(ctx context.Context, kw string, city location.City, page int) ([]linkedin.Job, int, error) {
+				r, err := lc.FetchJobsIn(ctx, city, kw, page)
 				if err != nil {
 					return nil, 0, err
 				}

@@ -49,8 +49,9 @@ type signup struct {
 }
 
 // TelegramBot talks to users in private chats: /start signs them up (name,
-// then email), then a CV sent as a file is analyzed and answered with the
-// best matching jobs (see telegram_cv.go).
+// then email), then a CV sent as a file is analyzed, the user chooses the city
+// to search in (Ha Noi or Ho Chi Minh City), and the bot answers with the best
+// matching jobs there (see telegram_cv.go).
 type TelegramBot struct {
 	bot      telegramUpdates
 	register telegramRegistrar
@@ -59,8 +60,11 @@ type TelegramBot struct {
 	cfg      TelegramCVConfig
 	now      func() time.Time
 
-	// signups is only touched by the Run goroutine, which handles updates one by one.
+	// signups and pending are only touched by the Run goroutine, which handles
+	// updates one by one.
 	signups map[int64]*signup
+	// pending holds the CVs waiting for the user to choose the city to search in.
+	pending map[int64]*pendingCV
 
 	// A CV is processed in its own goroutine; busy holds the Telegram ids being processed.
 	mu      sync.Mutex
@@ -73,7 +77,7 @@ func NewTelegramBot(bot telegramUpdates, register telegramRegistrar, cv cvAnalyz
 	cfg.applyDefaults()
 	return &TelegramBot{
 		bot: bot, register: register, cv: cv, finder: finder, cfg: cfg, now: time.Now,
-		signups: map[int64]*signup{}, busy: map[int64]bool{},
+		signups: map[int64]*signup{}, pending: map[int64]*pendingCV{}, busy: map[int64]bool{},
 	}
 }
 
@@ -120,6 +124,10 @@ func (b *TelegramBot) handle(ctx context.Context, msg *telegram.Message) error {
 	case "/start":
 		return b.start(ctx, msg)
 	case "/cancel":
+		if _, ok := b.pending[msg.From.ID]; ok {
+			delete(b.pending, msg.From.ID)
+			return b.reply(ctx, msg, "Đã huỷ. "+askCVText, telegram.RemoveKeyboard)
+		}
 		delete(b.signups, msg.From.ID)
 		return b.reply(ctx, msg, "Đã huỷ đăng ký. Gõ /start để bắt đầu lại.", telegram.RemoveKeyboard)
 	}
@@ -208,6 +216,11 @@ func (b *TelegramBot) dropExpired() {
 	for id, s := range b.signups {
 		if now.After(s.expires) {
 			delete(b.signups, id)
+		}
+	}
+	for id, p := range b.pending {
+		if now.After(p.expires) {
+			delete(b.pending, id)
 		}
 	}
 }

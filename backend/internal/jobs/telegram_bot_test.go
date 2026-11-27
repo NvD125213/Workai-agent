@@ -249,16 +249,29 @@ func TestTelegramBotCVFlow(t *testing.T) {
 	if err := b.handle(context.Background(), docMsg(1, "cv.PDF")); err != nil {
 		t.Fatal(err)
 	}
+	// The CV waits for the city.
+	m := api.last()
+	kb, ok := m.markup.(*telegram.ReplyKeyboardMarkup)
+	if m.text != askCityText || !ok || len(kb.Keyboard[0]) != 2 || kb.Keyboard[0][1].Text != "TP. Hồ Chí Minh" {
+		t.Fatalf("city question = %+v", m)
+	}
+	if cv.parsedFile != "" {
+		t.Fatal("CV processed before the city was chosen")
+	}
+	if err := b.handle(context.Background(), privateMsg(1, "TP. Hồ Chí Minh")); err != nil {
+		t.Fatal(err)
+	}
 	b.running.Wait()
 
-	if cv.parsedFile != "cv.PDF" || finder.started.AnalysisID != 3 {
+	if cv.parsedFile != "cv.PDF" || finder.started.AnalysisID != 3 || finder.started.Location != "TP. Hồ Chí Minh" {
 		t.Fatalf("parsed %q, search %+v", cv.parsedFile, finder.started)
 	}
 	// Progress messages, in order, each once.
 	all := api.texts()
 	pos := 0
-	for _, want := range []string{"Đã nhận CV! Mình đang phân tích CV", "Backend Developer", "Kỹ năng: go, docker",
-		"Quá trình sẽ mất 10-15 phút, xin hãy chờ", "đang chấm điểm", "Top 10 việc làm phù hợp nhất",
+	for _, want := range []string{"Mình sẽ tìm việc tại TP. Hồ Chí Minh", "Đã nhận CV! Mình đang phân tích CV",
+		"Backend Developer", "Kỹ năng: go, docker",
+		"Đang cào job tại TP. Hồ Chí Minh", "Quá trình sẽ mất 10-15 phút, xin hãy chờ", "đang chấm điểm", "Top 10 việc làm phù hợp nhất",
 		"Từ 184 tin tuyển dụng, có 12 tin đạt"} {
 		i := strings.Index(all[pos:], want)
 		if i < 0 {
@@ -295,8 +308,12 @@ func TestTelegramBotCVRejected(t *testing.T) {
 	users[1] = &models.User{ID: 5}
 	cv.parseErr = &services.CVRejectedError{Message: "Nội dung file không giống CV."}
 
-	_ = b.handle(context.Background(), docMsg(1, "menu.pdf"))
-	b.running.Wait()
+	sendCV := func() {
+		_ = b.handle(context.Background(), docMsg(1, "menu.pdf"))
+		_ = b.handle(context.Background(), privateMsg(1, "Hà Nội"))
+		b.running.Wait()
+	}
+	sendCV()
 	if m := api.last(); m.text != "❌ Nội dung file không giống CV." {
 		t.Fatalf("reply = %+v", m)
 	}
@@ -306,10 +323,47 @@ func TestTelegramBotCVRejected(t *testing.T) {
 
 	// Rejected by the LLM check after parsing: the analysis ends FAILED with the AI service's reason.
 	cv.parseErr, cv.failMessage = nil, "Không tìm thấy chức danh, kinh nghiệm hay kỹ năng nào trong file."
-	_ = b.handle(context.Background(), docMsg(1, "menu.pdf"))
-	b.running.Wait()
+	sendCV()
 	if m := api.last(); !strings.Contains(m.text, "Không tìm thấy chức danh") {
 		t.Fatalf("reply = %+v", m)
+	}
+}
+
+func TestTelegramBotCityQuestion(t *testing.T) {
+	b, api, users, cv, finder := newTestBot()
+	users[1] = &models.User{ID: 5}
+	ctx := context.Background()
+
+	_ = b.handle(ctx, docMsg(1, "old.pdf"))
+	// Any other text is asked again, with the keyboard.
+	_ = b.handle(ctx, privateMsg(1, "Đà Nẵng"))
+	if m := api.last(); !strings.Contains(m.text, "chỉ hỗ trợ Hà Nội hoặc TP. Hồ Chí Minh") || m.markup == nil {
+		t.Fatalf("unknown city reply = %+v", m)
+	}
+	// A new CV replaces the pending one; typed variants are understood.
+	_ = b.handle(ctx, docMsg(1, "new.pdf"))
+	_ = b.handle(ctx, privateMsg(1, "sài gòn"))
+	b.running.Wait()
+	if cv.parsedFile != "new.pdf" || finder.started.Location != "TP. Hồ Chí Minh" {
+		t.Fatalf("parsed %q, search %+v", cv.parsedFile, finder.started)
+	}
+	if len(b.pending) != 0 {
+		t.Error("pending CV kept after the city was chosen")
+	}
+
+	// /cancel drops the pending CV.
+	_ = b.handle(ctx, docMsg(1, "cv.pdf"))
+	_ = b.handle(ctx, privateMsg(1, "/cancel"))
+	if m := api.last(); !strings.Contains(m.text, "Đã huỷ") || m.markup != telegram.RemoveKeyboard || len(b.pending) != 0 {
+		t.Fatalf("cancel reply = %+v, pending %d", m, len(b.pending))
+	}
+
+	// An unanswered question expires.
+	_ = b.handle(ctx, docMsg(1, "cv.pdf"))
+	b.now = func() time.Time { return time.Now().Add(signupTTL + time.Minute) }
+	b.dropExpired()
+	if len(b.pending) != 0 {
+		t.Error("pending CV not expired")
 	}
 }
 

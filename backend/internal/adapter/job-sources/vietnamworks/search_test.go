@@ -83,7 +83,7 @@ func TestParseSearchResponse(t *testing.T) {
 }
 
 func TestSearchPayload(t *testing.T) {
-	b, err := json.Marshal(newSearchPayload(" frontend developer ", 2, 50))
+	b, err := json.Marshal(newSearchPayload("", " frontend developer ", 2, 50))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"notification-job-mb/internal/adapter/job-sources/location"
 )
 
 const (
@@ -116,9 +118,34 @@ func (c *Client) SetRequestDelay(minDelay, jitter time.Duration) {
 
 // SearchURL builds the search URL for a keyword and page (starting at 1).
 func (c *Client) SearchURL(keyword string, page int) string {
+	return c.searchURL(c.Location(), keyword, page)
+}
+
+// SearchURLIn is SearchURL in city ("" = the client's location, see SetLocation).
+func (c *Client) SearchURLIn(city location.City, keyword string, page int) (string, error) {
+	v, err := c.locationOf(city)
+	if err != nil {
+		return "", err
+	}
+	return c.searchURL(v, keyword, page), nil
+}
+
+// locationOf resolves city ("" = the client's location).
+func (c *Client) locationOf(city location.City) (Location, error) {
+	if city == "" {
+		return c.Location(), nil
+	}
+	v, ok := LookupLocation(string(city))
+	if !ok {
+		return Location{}, fmt.Errorf("%s: unknown location %q", Source, city)
+	}
+	return v, nil
+}
+
+func (c *Client) searchURL(loc Location, keyword string, page int) string {
 	u := strings.NewReplacer(
 		"{job_search}", url.QueryEscape(strings.TrimSpace(keyword)),
-		"{location}", strconv.Itoa(c.Location().ID),
+		"{location}", strconv.Itoa(loc.ID),
 	).Replace(URL)
 	if page > 1 {
 		u += "&p=" + strconv.Itoa(page)
@@ -137,13 +164,22 @@ func (c *Client) rebase(u string) string {
 // one ("Xem thêm việc làm"), else page. Past the last page the site answers with page 1
 // again; that is detected and returned as an empty page.
 func (c *Client) FetchJobs(ctx context.Context, keyword string, page int) (*SearchResult, error) {
+	return c.FetchJobsIn(ctx, "", keyword, page)
+}
+
+// FetchJobsIn is FetchJobs in city ("" = the client's location, see SetLocation).
+func (c *Client) FetchJobsIn(ctx context.Context, city location.City, keyword string, page int) (*SearchResult, error) {
 	if strings.TrimSpace(keyword) == "" {
 		return nil, fmt.Errorf("joboko: keyword is required")
 	}
 	if page < 1 {
 		page = 1
 	}
-	searchURL := c.SearchURL(keyword, page)
+	v, err := c.locationOf(city)
+	if err != nil {
+		return nil, err
+	}
+	searchURL := c.searchURL(v, keyword, page)
 
 	body, err := c.get(ctx, searchURL, "")
 	if err != nil {

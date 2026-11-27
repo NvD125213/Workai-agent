@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"notification-job-mb/internal/adapter/job-sources/browser"
+	"notification-job-mb/internal/adapter/job-sources/location"
 )
 
 const (
@@ -24,8 +25,22 @@ const (
 	pageOffset = 10
 )
 
-// cityHaNoi is the location Indeed is searched in.
-const cityHaNoi = "Hà Nội"
+// cities maps a city to the location text Indeed is searched with (&l=).
+var cities = map[location.City]string{
+	location.HaNoi:     "Hà Nội",
+	location.HoChiMinh: "Thành phố Hồ Chí Minh",
+}
+
+// cityHaNoi is the location of the detail side pane, which shows the job of
+// &vjk= whatever the location.
+var cityHaNoi = cities[location.HaNoi]
+
+func cityName(city location.City) string {
+	if s, ok := cities[city]; ok {
+		return s
+	}
+	return cityHaNoi
+}
 
 // ErrBlocked means Cloudflare or Indeed's bot detection served a challenge (403/401)
 // instead of the page. Retrying immediately only makes it worse, so callers should stop
@@ -93,9 +108,14 @@ func (c *Client) SetRequestDelay(minDelay, jitter time.Duration) {
 
 // SearchURL builds the Indeed search URL for a keyword and page (starting at 1) in Ha Noi.
 func (c *Client) SearchURL(keyword string, page int) string {
+	return c.SearchURLIn(location.HaNoi, keyword, page)
+}
+
+// SearchURLIn builds the Indeed search URL for a keyword and page (starting at 1) in city ("" = Ha Noi).
+func (c *Client) SearchURLIn(city location.City, keyword string, page int) string {
 	u := strings.NewReplacer(
 		"{job_name}", url.QueryEscape(strings.TrimSpace(keyword)),
-		"{location}", url.QueryEscape(cityHaNoi),
+		"{location}", url.QueryEscape(cityName(city)),
 	).Replace(URL_Search)
 	u = c.rebase(u)
 	if page > 1 {
@@ -112,13 +132,18 @@ func (c *Client) rebase(u string) string {
 // FetchJobs downloads one search result page and parses it into jobs.
 // Pages after the first return ErrLoginRequired for anonymous visitors.
 func (c *Client) FetchJobs(ctx context.Context, keyword string, page int) (*SearchResult, error) {
+	return c.FetchJobsIn(ctx, location.HaNoi, keyword, page)
+}
+
+// FetchJobsIn is FetchJobs in city ("" = Ha Noi).
+func (c *Client) FetchJobsIn(ctx context.Context, city location.City, keyword string, page int) (*SearchResult, error) {
 	if strings.TrimSpace(keyword) == "" {
 		return nil, fmt.Errorf("indeed: keyword is required")
 	}
 	if page < 1 {
 		page = 1
 	}
-	searchURL := c.SearchURL(keyword, page)
+	searchURL := c.SearchURLIn(city, keyword, page)
 
 	body, err := c.get(ctx, searchURL, "")
 	if err != nil {

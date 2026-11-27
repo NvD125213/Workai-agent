@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"notification-job-mb/internal/adapter/job-sources/htmltext"
+	"notification-job-mb/internal/adapter/job-sources/location"
 )
 
 const (
@@ -25,8 +26,18 @@ const (
 	browserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
 )
 
-// locationHaNoi is CareerViet's location part of a search URL for Ha Noi.
-const locationHaNoi = "ha-noi-kl4"
+// cities maps a city to CareerViet's location part of a search URL.
+var cities = map[location.City]string{
+	location.HaNoi:     "ha-noi-kl4",
+	location.HoChiMinh: "ho-chi-minh-kl8",
+}
+
+func cityPart(city location.City) string {
+	if s, ok := cities[city]; ok {
+		return s
+	}
+	return cities[location.HaNoi]
+}
 
 // ErrBlocked means CareerViet refused the request (403 or a Cloudflare challenge).
 // Retrying immediately only makes it worse, so callers should stop and try again later.
@@ -96,13 +107,18 @@ func (c *Client) SetRequestDelay(minDelay, jitter time.Duration) {
 
 // SearchURL builds the search URL for a keyword and page (starting at 1) in Ha Noi.
 func (c *Client) SearchURL(keyword string, page int) string {
+	return c.SearchURLIn(location.HaNoi, keyword, page)
+}
+
+// SearchURLIn builds the search URL for a keyword and page (starting at 1) in city ("" = Ha Noi).
+func (c *Client) SearchURLIn(city location.City, keyword string, page int) string {
 	pagePart := ""
 	if page > 1 {
 		pagePart = "-trang-" + strconv.Itoa(page)
 	}
 	u := strings.NewReplacer(
 		"{search_term}", htmltext.Slugify(keyword),
-		"{location}", locationHaNoi,
+		"{location}", cityPart(city),
 		"{page}", pagePart,
 	).Replace(URL_SEARCH)
 	return c.rebase(u)
@@ -115,13 +131,18 @@ func (c *Client) rebase(u string) string {
 
 // FetchJobs downloads one search result page and parses it into jobs.
 func (c *Client) FetchJobs(ctx context.Context, keyword string, page int) (*SearchResult, error) {
+	return c.FetchJobsIn(ctx, location.HaNoi, keyword, page)
+}
+
+// FetchJobsIn is FetchJobs in city ("" = Ha Noi).
+func (c *Client) FetchJobsIn(ctx context.Context, city location.City, keyword string, page int) (*SearchResult, error) {
 	if htmltext.Slugify(keyword) == "" {
 		return nil, fmt.Errorf("careerviet: keyword is required")
 	}
 	if page < 1 {
 		page = 1
 	}
-	searchURL := c.SearchURL(keyword, page)
+	searchURL := c.SearchURLIn(city, keyword, page)
 
 	body, err := c.get(ctx, searchURL, "")
 	if err != nil {

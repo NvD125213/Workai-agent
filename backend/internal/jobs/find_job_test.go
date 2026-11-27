@@ -10,6 +10,7 @@ import (
 	"gorm.io/datatypes"
 
 	aiservice "notification-job-mb/internal/adapter/ai-service"
+	"notification-job-mb/internal/adapter/job-sources/location"
 	"notification-job-mb/internal/models"
 	"notification-job-mb/internal/repositories"
 	"notification-job-mb/internal/services"
@@ -87,7 +88,7 @@ func TestSearchScoreTimeout(t *testing.T) {
 	f := &FindJobs{
 		searches: statusSearches{},
 		ai:       slowScorer{},
-		crawl: func(context.Context, string, int) []SourceResult {
+		crawl: func(context.Context, string, location.City, int) []SourceResult {
 			return []SourceResult{{Source: "topcv", Jobs: []services.AnalyzedJob{{ID: "1", Title: "Content"}}}}
 		},
 		cfg: FindJobConfig{ScoreTimeout: 20 * time.Millisecond},
@@ -96,5 +97,28 @@ func TestSearchScoreTimeout(t *testing.T) {
 	_, err := f.search(&models.JobSearch{ID: 1, Keyword: "Content"}, &models.UserProfile{Analysis: datatypes.JSON(`{}`)})
 	if err == nil || !strings.HasPrefix(err.Error(), ScoreTimeoutError) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("err = %v, want a %q error", err, ScoreTimeoutError)
+	}
+}
+
+func TestSearchCrawlsTheChosenCity(t *testing.T) {
+	for _, tt := range []struct {
+		location string
+		want     location.City
+	}{{"TP. Hồ Chí Minh", location.HoChiMinh}, {"Hà Nội", location.HaNoi}, {"", ""}, {"Đà Nẵng", ""}} {
+		var got location.City = "unset"
+		f := &FindJobs{
+			searches: statusSearches{},
+			crawl: func(_ context.Context, _ string, city location.City, _ int) []SourceResult {
+				got = city
+				return nil
+			},
+			ctx: context.Background(),
+		}
+		if _, err := f.search(&models.JobSearch{ID: 1, Keyword: "Go", Location: tt.location}, &models.UserProfile{}); err != nil {
+			t.Fatal(err)
+		}
+		if got != tt.want {
+			t.Errorf("location %q crawled city %q, want %q", tt.location, got, tt.want)
+		}
 	}
 }

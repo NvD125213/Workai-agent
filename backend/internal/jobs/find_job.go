@@ -13,6 +13,7 @@ import (
 	"gorm.io/datatypes"
 
 	aiservice "notification-job-mb/internal/adapter/ai-service"
+	"notification-job-mb/internal/adapter/job-sources/location"
 	"notification-job-mb/internal/models"
 	"notification-job-mb/internal/repositories"
 	"notification-job-mb/internal/services"
@@ -87,7 +88,7 @@ type jobScorer interface {
 	Score(ctx context.Context, req aiservice.ScoreRequest) (*aiservice.ScoreResult, error)
 }
 
-type crawlFunc func(ctx context.Context, keyword string, maxPages int) []SourceResult
+type crawlFunc func(ctx context.Context, keyword string, city location.City, maxPages int) []SourceResult
 
 // FindJobs runs job searches for users in the background: crawl every job
 // source for the keyword of the user's CV, save the jobs, score them with the
@@ -126,7 +127,10 @@ type StartRequest struct {
 	ExpFilter    bool   // keep only jobs in the experience range of the CV, rank by salary then experience
 	DesiredTitle string // used for the title score; default: current title in the CV
 	Keyword      string // crawl keyword; default: broad keyword from the CV, e.g. "Developer"
-	Location     string
+	// Location is the city searched ("Hà Nội", "TP.HCM", "Sài Gòn"...: see
+	// location.Parse; anything else searches Ha Noi) and the desired location
+	// given to the AI scoring.
+	Location string
 }
 
 // Start queues a search for userID and returns it at once; the work runs in
@@ -275,10 +279,11 @@ func (f *FindJobs) search(s *models.JobSearch, p *models.UserProfile) (outcome, 
 		return o, err
 	}
 
-	// 1) Crawl every source for the keyword
+	// 1) Crawl every source for the keyword, in the city asked for
+	city, _ := location.Parse(s.Location)
 	var crawled []services.AnalyzedJob
 	var sourceErrs []string
-	for _, r := range f.crawl(ctx, s.Keyword, f.cfg.MaxPages) {
+	for _, r := range f.crawl(ctx, s.Keyword, city, f.cfg.MaxPages) {
 		crawled = append(crawled, r.Jobs...)
 		src := sourceSummary{Source: r.Source, Crawled: len(r.Jobs)}
 		if r.Err != nil {

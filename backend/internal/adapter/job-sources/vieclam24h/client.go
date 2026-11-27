@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"notification-job-mb/internal/adapter/job-sources/location"
 )
 
 const (
@@ -136,12 +138,37 @@ func (c *Client) SetRequestDelay(minDelay, jitter time.Duration) {
 
 // SearchURL builds the API URL for a keyword and page (starting at 1).
 func (c *Client) SearchURL(keyword string, page int) string {
+	return c.searchURL(c.Province(), keyword, page)
+}
+
+// SearchURLIn is SearchURL in city ("" = the client's province, see SetProvince).
+func (c *Client) SearchURLIn(city location.City, keyword string, page int) (string, error) {
+	v, err := c.provinceOf(city)
+	if err != nil {
+		return "", err
+	}
+	return c.searchURL(v, keyword, page), nil
+}
+
+// provinceOf resolves city ("" = the client's province).
+func (c *Client) provinceOf(city location.City) (Province, error) {
+	if city == "" {
+		return c.Province(), nil
+	}
+	v, ok := LookupProvince(string(city))
+	if !ok {
+		return Province{}, fmt.Errorf("%s: unknown province %q", Source, city)
+	}
+	return v, nil
+}
+
+func (c *Client) searchURL(p Province, keyword string, page int) string {
 	q := url.Values{
 		"q":        {strings.TrimSpace(keyword)},
 		"page":     {strconv.Itoa(max(page, 1))},
 		"per_page": {strconv.Itoa(perPage)},
 	}
-	if p := c.Province(); p.ID != 0 {
+	if p.ID != 0 {
 		q.Set("provinces", strconv.Itoa(p.ID))
 	}
 	return c.baseURL + searchPath + "?" + q.Encode()
@@ -150,11 +177,20 @@ func (c *Client) SearchURL(keyword string, page int) string {
 // FetchJobs downloads one search page. Every job comes complete (requirements, salary,
 // experience, deadline...), ready for AI matching.
 func (c *Client) FetchJobs(ctx context.Context, keyword string, page int) (*SearchResult, error) {
+	return c.FetchJobsIn(ctx, "", keyword, page)
+}
+
+// FetchJobsIn is FetchJobs in city ("" = the client's province, see SetProvince).
+func (c *Client) FetchJobsIn(ctx context.Context, city location.City, keyword string, page int) (*SearchResult, error) {
 	if strings.TrimSpace(keyword) == "" {
 		return nil, errors.New("vieclam24h: keyword is required")
 	}
 	page = max(page, 1)
-	apiURL := c.SearchURL(keyword, page)
+	v, err := c.provinceOf(city)
+	if err != nil {
+		return nil, err
+	}
+	apiURL := c.searchURL(v, keyword, page)
 
 	body, err := c.get(ctx, apiURL)
 	if err != nil {

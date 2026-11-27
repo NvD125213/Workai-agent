@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"notification-job-mb/internal/adapter/job-sources/location"
 )
 
 const (
@@ -46,9 +48,18 @@ type Client struct {
 	gate chan struct{} // holds the slot of the request in flight
 }
 
-// URL_JOB is the search URL template for jobs in Ha Noi (locations=l1).
-// {namejob} is the slugified keyword (e.g. "lap-trinh-vien-golang"), {page} starts at 1.
-var URL_JOB = `https://www.topcv.vn/tim-viec-lam-{namejob}-tai-ha-noi-kl1?type_keyword=1&disable_auto_detect_type_keyword=1&page={page}&locations=l1&saturday_status=0&sba=1`
+// URL_JOB is the search URL template. {namejob} is the slugified keyword (e.g.
+// "lap-trinh-vien-golang"), {page} starts at 1, {city} and {loc} come from cities
+// ("ha-noi" and "l1" for Ha Noi).
+var URL_JOB = `https://www.topcv.vn/tim-viec-lam-{namejob}-tai-{city}-k{loc}?type_keyword=1&disable_auto_detect_type_keyword=1&page={page}&locations={loc}&saturday_status=0&sba=1`
+
+// topcvCity is TopCV's slug and location filter for a city.
+type topcvCity struct{ slug, loc string }
+
+var cities = map[location.City]topcvCity{
+	location.HaNoi:     {"ha-noi", "l1"},
+	location.HoChiMinh: {"ho-chi-minh", "l2"},
+}
 
 // NewClient creates a new instance of the TopCV client with the provided HTTP client, base URL, and API key.
 // A nil hc uses NewHTTPClient; an empty baseURL falls back to https://www.topcv.vn (overriding it is mainly useful for tests).
@@ -80,14 +91,25 @@ func (c *Client) SetRequestDelay(minDelay, jitter time.Duration) {
 	c.minDelay, c.jitter = minDelay, jitter
 }
 
-// SearchURL builds the TopCV search URL for a keyword and page from URL_JOB.
+// SearchURL builds the TopCV search URL for a keyword and page in Ha Noi.
 func (c *Client) SearchURL(keyword string, page int) string {
+	return c.SearchURLIn(location.HaNoi, keyword, page)
+}
+
+// SearchURLIn builds the TopCV search URL for a keyword and page in city ("" = Ha Noi).
+func (c *Client) SearchURLIn(city location.City, keyword string, page int) string {
 	if page < 1 {
 		page = 1
+	}
+	tc, ok := cities[city]
+	if !ok {
+		tc = cities[location.HaNoi]
 	}
 	u := strings.NewReplacer(
 		"{namejob}", Slugify(keyword),
 		"{page}", strconv.Itoa(page),
+		"{city}", tc.slug,
+		"{loc}", tc.loc,
 	).Replace(URL_JOB)
 	return c.rebase(u)
 }
@@ -97,12 +119,17 @@ func (c *Client) rebase(u string) string {
 	return strings.Replace(u, defaultBaseURL, c.baseURL, 1)
 }
 
-// FetchJobs downloads one search result page and parses it into jobs.
+// FetchJobs downloads one search result page in Ha Noi and parses it into jobs.
 func (c *Client) FetchJobs(ctx context.Context, keyword string, page int) (*SearchResult, error) {
+	return c.FetchJobsIn(ctx, location.HaNoi, keyword, page)
+}
+
+// FetchJobsIn downloads one search result page in city ("" = Ha Noi) and parses it into jobs.
+func (c *Client) FetchJobsIn(ctx context.Context, city location.City, keyword string, page int) (*SearchResult, error) {
 	if strings.TrimSpace(keyword) == "" {
 		return nil, fmt.Errorf("topcv: keyword is required")
 	}
-	searchURL := c.SearchURL(keyword, page)
+	searchURL := c.SearchURLIn(city, keyword, page)
 
 	body, err := c.get(ctx, searchURL, "")
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"notification-job-mb/internal/adapter/job-sources/location"
 	"notification-job-mb/internal/adapter/telegram"
 	"notification-job-mb/internal/models"
 	"notification-job-mb/internal/repositories"
@@ -24,7 +25,9 @@ const (
 	askCVText      = "Gửi CV (file PDF, DOCX, TXT hoặc MD, tối đa 10 MB) để hệ thống tìm job phù hợp cho bạn nhé."
 	busyCVText     = "CV trước của bạn vẫn đang được xử lý, có kết quả mình sẽ nhắn ngay nhé."
 	retryCVText    = "Có lỗi xảy ra, bạn gửi lại CV sau ít phút nhé."
-	crawlingText   = "🌐 Đang cào job từ các trang tuyển dụng (TopCV, ITviec, JobsGO, Indeed, VietnamWorks, CareerViet, Joboko, Việc Làm 24h, 123job, CareerLink...) " +
+	askCityText    = "📍 Bạn muốn tìm việc ở Hà Nội hay TP. Hồ Chí Minh?"
+	// crawlingText takes the city name.
+	crawlingText = "🌐 Đang cào job tại %s từ các trang tuyển dụng (TopCV, ITviec, JobsGO, Indeed, VietnamWorks, CareerViet, Joboko, Việc Làm 24h, 123job, CareerLink...) " +
 		"rồi chấm điểm độ phù hợp với CV của bạn.\n⏳ Quá trình sẽ mất 10-15 phút, xin hãy chờ."
 	rankingText = "🧮 Đã cào xong, đang chấm điểm độ phù hợp của từng job với CV của bạn..."
 
@@ -89,17 +92,29 @@ func (b *TelegramBot) handleRegistered(ctx context.Context, msg *telegram.Messag
 	switch {
 	case msg.Document != nil:
 		return b.receiveCV(ctx, msg, user)
+	case b.pending[msg.From.ID] != nil && strings.TrimSpace(msg.Text) != "":
+		return b.receiveCity(ctx, msg, strings.TrimSpace(msg.Text))
 	case len(msg.Photo) > 0:
 		return b.reply(ctx, msg, "Mình chưa đọc được CV dạng ảnh. Hãy gửi CV dưới dạng file PDF hoặc DOCX nhé.", nil)
 	case b.isBusy(msg.From.ID):
 		return b.reply(ctx, msg, busyCVText, nil)
+	case b.pending[msg.From.ID] != nil:
+		return b.reply(ctx, msg, askCityText, cityKeyboard())
 	default:
 		return b.reply(ctx, msg, askCVText, nil)
 	}
 }
 
-// receiveCV checks the file and starts its processing in the background:
-// the analysis and the search take up to 15 minutes, updates keep flowing.
+// pendingCV is a CV received while the bot waits for the city to search in.
+type pendingCV struct {
+	userID  uint
+	doc     telegram.Document
+	expires time.Time
+}
+
+// receiveCV checks the file, then asks for the city to search in; the answer
+// (receiveCity) starts the processing. A new CV sent before answering replaces
+// the previous one.
 func (b *TelegramBot) receiveCV(ctx context.Context, msg *telegram.Message, user *models.User) error {
 	doc := *msg.Document
 	if ext := strings.ToLower(filepath.Ext(doc.FileName)); !cvExtensions[ext] {
@@ -108,19 +123,52 @@ func (b *TelegramBot) receiveCV(ctx context.Context, msg *telegram.Message, user
 	if doc.FileSize > maxTelegramCVBytes {
 		return b.reply(ctx, msg, "File CV lớn hơn 10 MB, bạn gửi file nhỏ hơn nhé.", nil)
 	}
-	if !b.acquire(msg.From.ID) {
+	if b.isBusy(msg.From.ID) {
 		return b.reply(ctx, msg, busyCVText, nil)
 	}
+	b.pending[msg.From.ID] = &pendingCV{userID: user.ID, doc: doc, expires: b.now().Add(signupTTL)}
+	return b.reply(ctx, msg, askCityText, cityKeyboard())
+}
+
+// receiveCity reads the city chosen for the pending CV and starts its
+// processing in the background: the analysis and the search take up to
+// 15 minutes, updates keep flowing.
+func (b *TelegramBot) receiveCity(ctx context.Context, msg *telegram.Message, text string) error {
+	city, ok := location.Parse(text)
+	if !ok {
+		return b.reply(ctx, msg, "Mình chỉ hỗ trợ Hà Nội hoặc TP. Hồ Chí Minh, bạn chọn một trong hai nhé.", cityKeyboard())
+	}
+	p := b.pending[msg.From.ID]
+	delete(b.pending, msg.From.ID)
+	if !b.acquire(msg.From.ID) {
+		return b.reply(ctx, msg, busyCVText, telegram.RemoveKeyboard)
+	}
+	// Remove the keyboard before the progress messages start.
+	err := b.reply(ctx, msg, fmt.Sprintf("📍 Mình sẽ tìm việc tại %s.", city.Name()), telegram.RemoveKeyboard)
 	b.running.Go(func() {
 		defer b.release(msg.From.ID)
-		b.processCV(ctx, msg.Chat.ID, user.ID, doc)
+		b.processCV(ctx, msg.Chat.ID, p.userID, p.doc, city)
 	})
-	return nil
+	return err
+}
+
+// cityKeyboard offers the supported cities as one-tap answers.
+func cityKeyboard() *telegram.ReplyKeyboardMarkup {
+	row := make([]telegram.KeyboardButton, len(location.All))
+	for i, c := range location.All {
+		row[i] = telegram.KeyboardButton{Text: c.Name()}
+	}
+	return &telegram.ReplyKeyboardMarkup{
+		Keyboard:              [][]telegram.KeyboardButton{row},
+		ResizeKeyboard:        true,
+		OneTimeKeyboard:       true,
+		InputFieldPlaceholder: "Chọn thành phố",
+	}
 }
 
 // processCV runs the same steps as the HTTP API: parse (which rejects files
-// that are not a CV), analyze, search, then sends the best jobs.
-func (b *TelegramBot) processCV(ctx context.Context, chatID int64, userID uint, doc telegram.Document) {
+// that are not a CV), analyze, search in city, then sends the best jobs.
+func (b *TelegramBot) processCV(ctx context.Context, chatID int64, userID uint, doc telegram.Document, city location.City) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("telegram bot: cv of user %d: panic: %v", userID, r)
@@ -183,7 +231,7 @@ func (b *TelegramBot) processCV(ctx context.Context, chatID int64, userID uint, 
 	}
 	say(profileSummary(view))
 
-	s, err := b.finder.Start(ctx, userID, StartRequest{AnalysisID: a.ID, ExpFilter: b.cfg.ExpFilter})
+	s, err := b.finder.Start(ctx, userID, StartRequest{AnalysisID: a.ID, ExpFilter: b.cfg.ExpFilter, Location: city.Name()})
 	switch {
 	case errors.Is(err, ErrSearchInProgress):
 		say("Bạn đang có một lượt tìm việc chưa xong, đợi lượt đó xong rồi gửi lại CV nhé.")
@@ -195,7 +243,7 @@ func (b *TelegramBot) processCV(ctx context.Context, chatID int64, userID uint, 
 		fail("start search", err, retryCVText)
 		return
 	}
-	say(crawlingText)
+	say(fmt.Sprintf(crawlingText, city.Name()))
 
 	sv, err := b.waitSearch(ctx, userID, s.ID, func(status string) {
 		if status == models.SearchStatusRanking {

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"notification-job-mb/internal/adapter/job-sources/location"
 )
 
 const (
@@ -25,12 +27,21 @@ const (
 )
 
 // Search filters, taken from a LinkedIn search URL:
-// geoId 105790653 is Ha Noi (like the other sources, which search Ha Noi) and
 // f_TPR=r2592000 keeps jobs posted in the last 30 days.
-const (
-	geoHaNoi     = "105790653"
-	postedWithin = "r2592000"
-)
+const postedWithin = "r2592000"
+
+// geoIDs maps a city to its LinkedIn geoId.
+var geoIDs = map[location.City]string{
+	location.HaNoi:     "105790653",
+	location.HoChiMinh: "102267004",
+}
+
+func geoID(city location.City) string {
+	if id, ok := geoIDs[city]; ok {
+		return id
+	}
+	return geoIDs[location.HaNoi]
+}
 
 // ErrBlocked means LinkedIn refused the request (status 999/403, or a redirect to the
 // sign-in wall). Retrying immediately only makes it worse, so callers should stop and
@@ -112,9 +123,14 @@ func (c *Client) SetRequestDelay(minDelay, jitter time.Duration) {
 
 // SearchURL builds the search URL for a keyword and page (starting at 1) in Ha Noi.
 func (c *Client) SearchURL(keyword string, page int) string {
+	return c.SearchURLIn(location.HaNoi, keyword, page)
+}
+
+// SearchURLIn builds the search URL for a keyword and page (starting at 1) in city ("" = Ha Noi).
+func (c *Client) SearchURLIn(city location.City, keyword string, page int) string {
 	q := url.Values{
 		"keywords": {strings.TrimSpace(keyword)},
-		"geoId":    {geoHaNoi},
+		"geoId":    {geoID(city)},
 		"f_TPR":    {postedWithin},
 	}
 	if page > 1 {
@@ -133,13 +149,18 @@ func (c *Client) rebase(u string) string {
 // LinkedIn does not report the number of results to signed-out clients, so TotalPages
 // is page+1 while pages are full and page once a short page shows the end.
 func (c *Client) FetchJobs(ctx context.Context, keyword string, page int) (*SearchResult, error) {
+	return c.FetchJobsIn(ctx, location.HaNoi, keyword, page)
+}
+
+// FetchJobsIn is FetchJobs in city ("" = Ha Noi).
+func (c *Client) FetchJobsIn(ctx context.Context, city location.City, keyword string, page int) (*SearchResult, error) {
 	if strings.TrimSpace(keyword) == "" {
 		return nil, fmt.Errorf("linkedin: keyword is required")
 	}
 	if page < 1 {
 		page = 1
 	}
-	searchURL := c.SearchURL(keyword, page)
+	searchURL := c.SearchURLIn(city, keyword, page)
 
 	body, err := c.get(ctx, searchURL, c.baseURL+"/jobs/search")
 	if err != nil {

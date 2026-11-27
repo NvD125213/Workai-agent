@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"notification-job-mb/internal/adapter/job-sources/location"
 )
 
 const (
@@ -121,8 +123,33 @@ func (c *Client) SetRequestDelay(minDelay, jitter time.Duration) {
 
 // SearchURL builds the search URL for a keyword and page (starting at 1).
 func (c *Client) SearchURL(keyword string, page int) string {
+	return c.searchURL(c.City(), keyword, page)
+}
+
+// SearchURLIn is SearchURL in city ("" = the client's city, see SetCity).
+func (c *Client) SearchURLIn(city location.City, keyword string, page int) (string, error) {
+	v, err := c.cityOf(city)
+	if err != nil {
+		return "", err
+	}
+	return c.searchURL(v, keyword, page), nil
+}
+
+// cityOf resolves city ("" = the client's city).
+func (c *Client) cityOf(city location.City) (City, error) {
+	if city == "" {
+		return c.City(), nil
+	}
+	v, ok := LookupCity(string(city))
+	if !ok {
+		return City{}, fmt.Errorf("%s: unknown city %q", Source, city)
+	}
+	return v, nil
+}
+
+func (c *Client) searchURL(city City, keyword string, page int) string {
 	q := url.Values{"q": {strings.TrimSpace(keyword)}}
-	if city := c.City(); city.ID != 0 {
+	if city.ID != 0 {
 		q.Set("cityId", strconv.Itoa(city.ID))
 	}
 	if page > 1 {
@@ -138,13 +165,22 @@ func (c *Client) rebase(u string) string {
 
 // FetchJobs downloads one search result page and parses it into jobs.
 func (c *Client) FetchJobs(ctx context.Context, keyword string, page int) (*SearchResult, error) {
+	return c.FetchJobsIn(ctx, "", keyword, page)
+}
+
+// FetchJobsIn is FetchJobs in city ("" = the client's city, see SetCity).
+func (c *Client) FetchJobsIn(ctx context.Context, city location.City, keyword string, page int) (*SearchResult, error) {
 	if strings.TrimSpace(keyword) == "" {
 		return nil, fmt.Errorf("123job: keyword is required")
 	}
 	if page < 1 {
 		page = 1
 	}
-	searchURL := c.SearchURL(keyword, page)
+	v, err := c.cityOf(city)
+	if err != nil {
+		return nil, err
+	}
+	searchURL := c.searchURL(v, keyword, page)
 
 	body, err := c.get(ctx, searchURL, "")
 	if err != nil {

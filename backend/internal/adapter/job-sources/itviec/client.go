@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"notification-job-mb/internal/adapter/job-sources/htmltext"
+	"notification-job-mb/internal/adapter/job-sources/location"
 )
 
 const (
@@ -27,8 +28,18 @@ const (
 	browserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
 )
 
-// cityHaNoi is ITviec's city slug for Ha Noi.
-const cityHaNoi = "ha-noi"
+// cities maps a city to ITviec's city slug.
+var cities = map[location.City]string{
+	location.HaNoi:     "ha-noi",
+	location.HoChiMinh: "ho-chi-minh-hcm",
+}
+
+func citySlug(city location.City) string {
+	if s, ok := cities[city]; ok {
+		return s
+	}
+	return cities[location.HaNoi]
+}
 
 // ErrBlocked means ITviec (Cloudflare) refused the request with a challenge or 403.
 // Retrying immediately only makes it worse, so callers should stop and try again later.
@@ -96,9 +107,14 @@ func (c *Client) SetRequestDelay(minDelay, jitter time.Duration) {
 
 // SearchURL builds the ITviec search URL for a keyword and page (starting at 1) in Ha Noi.
 func (c *Client) SearchURL(keyword string, page int) string {
+	return c.SearchURLIn(location.HaNoi, keyword, page)
+}
+
+// SearchURLIn builds the ITviec search URL for a keyword and page (starting at 1) in city ("" = Ha Noi).
+func (c *Client) SearchURLIn(city location.City, keyword string, page int) string {
 	u := strings.NewReplacer(
 		"{job_search}", htmltext.Slugify(keyword),
-		"{city}", cityHaNoi,
+		"{city}", citySlug(city),
 	).Replace(URL_FIND_JOB)
 	q := url.Values{"locale": {locale}}
 	if page > 1 {
@@ -112,15 +128,20 @@ func (c *Client) rebase(u string) string {
 	return strings.Replace(u, defaultBaseURL, c.baseURL, 1)
 }
 
-// FetchJobs downloads one search result page and parses it into jobs.
+// FetchJobs downloads one search result page in Ha Noi and parses it into jobs.
 func (c *Client) FetchJobs(ctx context.Context, keyword string, page int) (*SearchResult, error) {
+	return c.FetchJobsIn(ctx, location.HaNoi, keyword, page)
+}
+
+// FetchJobsIn downloads one search result page in city ("" = Ha Noi) and parses it into jobs.
+func (c *Client) FetchJobsIn(ctx context.Context, city location.City, keyword string, page int) (*SearchResult, error) {
 	if strings.TrimSpace(keyword) == "" {
 		return nil, fmt.Errorf("itviec: keyword is required")
 	}
 	if page < 1 {
 		page = 1
 	}
-	searchURL := c.SearchURL(keyword, page)
+	searchURL := c.SearchURLIn(city, keyword, page)
 
 	body, err := c.get(ctx, searchURL, "")
 	if err != nil {

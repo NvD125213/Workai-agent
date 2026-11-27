@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"notification-job-mb/internal/adapter/job-sources/location"
 )
 
 const (
@@ -91,13 +93,18 @@ func (c *Client) rebase(u string) string {
 
 // FetchJobs downloads one search result page (page starts at 1, like TopCV).
 func (c *Client) FetchJobs(ctx context.Context, keyword string, page int) (*SearchResult, error) {
+	return c.FetchJobsIn(ctx, location.HaNoi, keyword, page)
+}
+
+// FetchJobsIn is FetchJobs in city ("" = Ha Noi).
+func (c *Client) FetchJobsIn(ctx context.Context, city location.City, keyword string, page int) (*SearchResult, error) {
 	if strings.TrimSpace(keyword) == "" {
 		return nil, fmt.Errorf("vietnamworks: keyword is required")
 	}
 	if page < 1 {
 		page = 1
 	}
-	payload, err := json.Marshal(newSearchPayload(keyword, page-1, c.hitsPerPage))
+	payload, err := json.Marshal(newSearchPayload(city, keyword, page-1, c.hitsPerPage))
 	if err != nil {
 		return nil, fmt.Errorf("vietnamworks: encode search payload: %w", err)
 	}

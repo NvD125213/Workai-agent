@@ -8,12 +8,23 @@ import (
 	"time"
 
 	"notification-job-mb/internal/adapter/job-sources/htmltext"
+	"notification-job-mb/internal/adapter/job-sources/location"
 )
 
 const Source = "vietnamworks"
 
-// cityHaNoi is VietnamWorks' cityId for Ha Noi.
-const cityHaNoi = 24
+// cityIDs maps a city to VietnamWorks' cityId.
+var cityIDs = map[location.City]int{
+	location.HaNoi:     24,
+	location.HoChiMinh: 29,
+}
+
+func cityID(city location.City) int {
+	if id, ok := cityIDs[city]; ok {
+		return id
+	}
+	return cityIDs[location.HaNoi]
+}
 
 // Job is a single job posting from a VietnamWorks search result page.
 // Unlike TopCV, the search API already returns skills, benefits and the start of
@@ -95,13 +106,14 @@ var retrieveFields = []string{
 	"salaryCurrency", "jobFunctionsV3", "yearsOfExperience",
 }
 
-// newSearchPayload builds the search body for jobs in Ha Noi. page starts at 0.
-func newSearchPayload(keyword string, page, hitsPerPage int) PayloadURLJobSearch {
+// newSearchPayload builds the search body for jobs in city ("" = Ha Noi). page starts at 0.
+func newSearchPayload(city location.City, keyword string, page, hitsPerPage int) PayloadURLJobSearch {
+	id := cityID(city)
 	return PayloadURLJobSearch{
 		Query: strings.TrimSpace(keyword),
 		Filter: []searchFilter{
-			{Field: "workingLocations.cityId", Value: strconv.Itoa(cityHaNoi)},
-			{Field: "workingLocations.districtId", Value: fmt.Sprintf(`[{"cityId":%d,"districtId":[-1]}]`, cityHaNoi)},
+			{Field: "workingLocations.cityId", Value: strconv.Itoa(id)},
+			{Field: "workingLocations.districtId", Value: fmt.Sprintf(`[{"cityId":%d,"districtId":[-1]}]`, id)},
 		},
 		Ranges:         []any{},
 		Order:          []any{},
